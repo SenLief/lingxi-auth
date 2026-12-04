@@ -1,0 +1,59 @@
+{
+  "name": "opencode-wps-lingxi-auth",
+  "version": "0.1.0",
+  "description": "Magpie / OpenCode provider plugin for WPS Lingxi (lingxi.kdocs.cn) cowork WebSocket service",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./server": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "lingxi.mjs",
+    "ws.mjs",
+    "browser.mjs",
+    "prompt.mjs",
+    "openai.mjs",
+    "LICENSE",
+    "README.md"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "magpie-plugin",
+    "provider",
+    "wps",
+    "lingxi",
+    "kdocs"
+  ],
+  "scripts": {
+    "test": "node --test test/plugin.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SenLief/lingxi-auth.git"
+  },
+  "homepage": "https://github.com/SenLief/lingxi-auth#readme",
+  "bugs": {
+    "url": "https://github.com/SenLief/lingxi-auth/issues"
+  },
+  "license": "MIT",
+  "magpie": {
+    "name": "WPS 灵犀",
+    "icon": "https://qn.cache.wpscdn.cn/lingxi-app/web/favicon.ico",
+    "summary": {
+      "zh": "连接 WPS 灵犀 (lingxi.kdocs.cn) WebSocket 智能体服务，支持独立窗口登录、Cookie 自动续期、会话复用与智点额度展示。",
+      "en": "Use WPS Lingxi (lingxi.kdocs.cn) cowork WebSocket models in Magpie with browser sign-in, cookie auto-renewal, and credit quota tracking."
+    },
+    "maxConcurrency": 1,
+    "options": {
+      "mode": "agent",
+      "reuseConversationSession": true,
+      "deleteSessionAfterReply": "auto",
+      "includeSystemPrompt": true,
+      "sessionId": ""
+    }
+  }
+}
