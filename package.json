@@ -1,6 +1,6 @@
 {
   "name": "opencode-wps-lingxi-auth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Magpie / OpenCode provider plugin for WPS Lingxi (lingxi.kdocs.cn) cowork WebSocket service",
   "type": "module",
   "main": "./index.mjs",
