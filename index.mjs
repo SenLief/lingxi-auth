@@ -609,6 +609,9 @@ function createPlugin(input = {}, pluginOptions = {}, deps = {}) {
                   if (target.convMapKey) conversationSessions.delete(target.convMapKey)
                   return executeTurn(onDelta, turnSignal, true)
                 }
+                if (err?.code === "context_length_exceeded" && target.convMapKey) {
+                  conversationSessions.delete(target.convMapKey)
+                }
                 throw err
               }
             })
@@ -647,7 +650,11 @@ function createPlugin(input = {}, pluginOptions = {}, deps = {}) {
               })
             }
             const status = err instanceof LingxiError ? err.status : 502
-            return jsonError(status, String(err?.message ?? err), err?.code ?? "lingxi_error")
+            const extraHeaders =
+              err instanceof LingxiError && err.retryAfter
+                ? { "Retry-After": String(err.retryAfter) }
+                : {}
+            return jsonError(status, String(err?.message ?? err), err?.code ?? "lingxi_error", extraHeaders)
           }
         },
       }),

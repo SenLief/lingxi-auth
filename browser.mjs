@@ -22,30 +22,56 @@ export const SIGN_IN_URL =
 
 export const HTTP_REFRESH_MARKER = "kso-grant"
 
-function systemToken(platform = process.platform) {
-  if (platform === "win32") return "Windows NT 10.0; Win64; x64"
-  if (platform === "linux") return "X11; Linux x86_64"
-  return "Macintosh; Intel Mac OS X 10_15_7"
+function platformInfo(platform = process.platform) {
+  if (platform === "win32") {
+    return { osToken: "Windows NT 10.0; Win64; x64", chPlatform: '"Windows"' }
+  }
+  if (platform === "linux") {
+    return { osToken: "X11; Linux x86_64", chPlatform: '"Linux"' }
+  }
+  return { osToken: "Macintosh; Intel Mac OS X 10_15_7", chPlatform: '"macOS"' }
 }
 
-export const DEFAULT_UA = `Mozilla/5.0 (${systemToken()}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36`
+const DEFAULT_CHROME_VER = "135.0.0.0"
 
-// Infer matching User-Agent from WPS's `wpsua` cookie if present so HTTP/WS
-// User-Agent stays consistent with the browser session that minted the cookie.
-export function resolveUserAgent(cookies, explicitUa = "", platform = process.platform) {
-  if (explicitUa && !explicitUa.includes("HeadlessChrome")) return explicitUa
-  const sys = systemToken(platform)
+export const DEFAULT_UA = `Mozilla/5.0 (${platformInfo().osToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${DEFAULT_CHROME_VER} Safari/537.36`
+
+function chromeVersionFromCookies(cookies) {
   const rawWpsUa = cookies?.wpsua
   if (typeof rawWpsUa === "string" && rawWpsUa) {
     try {
       const decoded = Buffer.from(decodeURIComponent(rawWpsUa), "base64").toString("utf8")
       const m = /Chrome\/(\d+\.\d+\.\d+\.\d+)/.exec(decoded) || /Chrome_(\d+\.\d+\.\d+\.\d+)/.exec(decoded)
-      if (m) {
-        return `Mozilla/5.0 (${sys}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${m[1]} Safari/537.36`
-      }
+      if (m) return m[1]
     } catch {}
   }
-  return `Mozilla/5.0 (${sys}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36`
+  return DEFAULT_CHROME_VER
+}
+
+// Infer matching User-Agent from WPS's `wpsua` cookie if present so HTTP/WS
+// User-Agent stays consistent with the browser session that minted the cookie.
+export function resolveUserAgent(cookies, explicitUa = "", platform = process.platform) {
+  if (explicitUa && !explicitUa.includes("HeadlessChrome")) return explicitUa
+  const { osToken } = platformInfo(platform)
+  const ver = chromeVersionFromCookies(cookies)
+  return `Mozilla/5.0 (${osToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${ver} Safari/537.36`
+}
+
+// Build realistic browser Client Hints + Fetch Metadata headers matching the
+// session's Chrome version and OS platform.
+export function browserFetchHeaders(cookies, { sameOrigin = true, platform = process.platform } = {}) {
+  const { chPlatform } = platformInfo(platform)
+  const ver = chromeVersionFromCookies(cookies)
+  const major = ver.split(".")[0] || "135"
+  return {
+    "User-Agent": resolveUserAgent(cookies, "", platform),
+    "Sec-Ch-Ua": `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="24"`,
+    "Sec-Ch-Ua-Mobile": "?0",
+    "Sec-Ch-Ua-Platform": chPlatform,
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": sameOrigin ? "same-origin" : "same-site",
+  }
 }
 
 export function parseCookieHeader(raw) {
@@ -442,7 +468,8 @@ export async function renewByHttp(cookies, fetchImpl = globalThis.fetch) {
   let expMaxAge = 0
   let anyChanged = false
 
-  const ua = resolveUserAgent(jar)
+  const sameSiteHints = browserFetchHeaders(jar, { sameOrigin: false })
+  const sameOriginHints = browserFetchHeaders(jar, { sameOrigin: true })
   // Step 1: Exchange kso_sid + cv via WPS Passport grant_token
   if (jar.kso_sid) {
     try {
@@ -453,7 +480,7 @@ export async function renewByHttp(cookies, fetchImpl = globalThis.fetch) {
           Accept: "application/json, text/plain, */*",
           Origin: "https://lingxi.kdocs.cn",
           Referer: "https://lingxi.kdocs.cn/",
-          "User-Agent": ua,
+          ...sameSiteHints,
           Cookie: serializeCookies(jar),
         },
         body: JSON.stringify({ grant_type: "refresh_token" }),
@@ -479,7 +506,7 @@ export async function renewByHttp(cookies, fetchImpl = globalThis.fetch) {
         Accept: "application/json, text/plain, */*",
         Origin: "https://lingxi.kdocs.cn",
         Referer: "https://lingxi.kdocs.cn/",
-        "User-Agent": ua,
+        ...sameSiteHints,
         Cookie: serializeCookies(jar),
       },
       redirect: "manual",
@@ -504,7 +531,7 @@ export async function renewByHttp(cookies, fetchImpl = globalThis.fetch) {
           Accept: "application/json",
           Origin: "https://lingxi.kdocs.cn",
           Referer: "https://lingxi.kdocs.cn/",
-          "User-Agent": ua,
+          ...sameOriginHints,
           Cookie: serializeCookies(jar),
         },
         redirect: "manual",

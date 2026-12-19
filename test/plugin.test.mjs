@@ -3,8 +3,13 @@ import { createHash } from "node:crypto"
 import { Duplex, PassThrough } from "node:stream"
 import test from "node:test"
 import * as entryModule from "../index.mjs"
-import { parseCookieHeader, mergeSetCookies, extractLingxiCookies } from "../browser.mjs"
-import { parseMultiplier } from "../lingxi.mjs"
+import {
+  browserFetchHeaders,
+  extractLingxiCookies,
+  mergeSetCookies,
+  parseCookieHeader,
+} from "../browser.mjs"
+import { classifyLingxiError, parseMultiplier } from "../lingxi.mjs"
 import { connectWebSocket } from "../ws.mjs"
 
 const { _internal } = entryModule
@@ -450,4 +455,29 @@ test("reuses session by message prefix without convId, deletes auto-title sessio
   assert.equal(r2.status, 200)
   assert.equal(createdCount, 2)
   assert.equal(sentTexts[2], "继续聊")
+})
+
+test("browserFetchHeaders derives Sec-Ch-Ua from wpsua and classifyLingxiError handles ban/rate-limit/audit", () => {
+  const wpsua = Buffer.from("WPSUA/1.0 (web-kdocs:Chrome_142.0.0.0; mac:OS X) Chrome/142.0.0.0").toString("base64")
+  const hdrs = browserFetchHeaders({ wpsua }, { sameOrigin: true, platform: "darwin" })
+  assert.ok(hdrs["User-Agent"].includes("Chrome/142.0.0.0"))
+  assert.ok(hdrs["Sec-Ch-Ua"].includes('v="142"'))
+  assert.equal(hdrs["Sec-Ch-Ua-Platform"], '"macOS"')
+  assert.equal(hdrs["Sec-Fetch-Site"], "same-origin")
+
+  const banned = classifyLingxiError({ result: "PrivilegeInsufficient", msg: "账号AI功能暂时被封禁" })
+  assert.equal(banned.status, 403)
+  assert.equal(banned.code, "lingxi_account_banned")
+
+  const abnormal = classifyLingxiError({ result: "account_login_abnormal" })
+  assert.equal(abnormal.status, 401)
+  assert.equal(abnormal.signIn, "expired")
+
+  const limited = classifyLingxiError({ result: "RateLimiter", msg: "当前等待用户较多" })
+  assert.equal(limited.status, 429)
+  assert.equal(limited.retryAfter, 30)
+
+  const audit = classifyLingxiError({ result: "AuditFailed" })
+  assert.equal(audit.status, 400)
+  assert.equal(audit.code, "content_filter")
 })

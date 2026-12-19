@@ -1,17 +1,18 @@
 // WPS Lingxi HTTP & WebSocket client (lingxi.kdocs.cn).
-import { resolveUserAgent, serializeCookies, mergeSetCookies } from "./browser.mjs"
+import { browserFetchHeaders, resolveUserAgent, serializeCookies } from "./browser.mjs"
 import { connectWebSocket, UpgradeError } from "./ws.mjs"
 
 export const LINGXI_ORIGIN = "https://lingxi.kdocs.cn"
 export const ACCOUNT_KDOCS_ORIGIN = "https://account.kdocs.cn"
 
 export class LingxiError extends Error {
-  constructor(message, { status = 502, code = "lingxi_error", signIn } = {}) {
+  constructor(message, { status = 502, code = "lingxi_error", signIn, retryAfter } = {}) {
     super(message)
     this.name = "LingxiError"
     this.status = status
     this.code = code
     if (signIn) this.signIn = signIn
+    if (retryAfter) this.retryAfter = retryAfter
   }
 }
 
@@ -200,19 +201,96 @@ function isAuthErrorPayload(status, data) {
     code.includes("unauthorized") ||
     code.includes("user_not_login") ||
     code.includes("invalid_session") ||
+    code === "account_login_abnormal" ||
     msg.includes("未登录") ||
     msg.includes("登录已过期") ||
+    msg.includes("登录异常") ||
     msg.includes("请先登录")
   )
 }
 
-function commonHeaders(cookies, extra = {}) {
+// Classify Lingxi business / risk-control / ban / rate-limit errors so Magpie
+// handles backoff or stops retrying instead of hammering restricted accounts.
+export function classifyLingxiError(data, fallbackStatus = 502, fallbackMsg = "灵犀执行出错") {
+  const rawCode = String(data?.result ?? data?.code ?? "").trim()
+  const codeLower = rawCode.toLowerCase()
+  const msg = String(data?.message ?? data?.msg ?? data?.hint ?? (rawCode || fallbackMsg)).trim()
+
+  if (isAuthErrorPayload(fallbackStatus, data)) {
+    return new LingxiError(
+      codeLower === "account_login_abnormal"
+        ? "WPS 灵犀账号登录异常，请退出后重新登录。"
+        : "WPS 灵犀登录状态已失效，请重新登录。",
+      { status: 401, code: "lingxi_auth_expired", signIn: "expired" },
+    )
+  }
+  if (rawCode === "PrivilegeInsufficient" || /封禁|冻结|禁止使用/.test(msg)) {
+    return new LingxiError(`WPS 灵犀账号 AI 功能受限/被封禁：${msg}`, {
+      status: 403,
+      code: "lingxi_account_banned",
+    })
+  }
+  if (rawCode === "UserIdentityNotVerified" || /实名认证/.test(msg)) {
+    return new LingxiError(`WPS 灵犀账号需要实名认证或检查网络环境：${msg}`, {
+      status: 403,
+      code: "lingxi_identity_unverified",
+    })
+  }
+  if (rawCode === "PermissionDenied" || rawCode === "AIDocsInsufficientRights" || fallbackStatus === 403) {
+    return new LingxiError(msg || "WPS 灵犀账号暂无访问权限 (403)", {
+      status: 403,
+      code: "lingxi_permission_denied",
+    })
+  }
+  if (rawCode === "AuditFailed") {
+    return new LingxiError(msg || "内容触发灵犀安全审核，请调整提问内容。", {
+      status: 400,
+      code: "content_filter",
+    })
+  }
+  if (rawCode === "PromptTokenExceedLimit") {
+    return new LingxiError(msg || "单次会话上下文过长，请开启新会话重试。", {
+      status: 400,
+      code: "context_length_exceeded",
+    })
+  }
+  if (
+    fallbackStatus === 429 ||
+    rawCode === "RateLimiter" ||
+    rawCode === "Unavailable" ||
+    rawCode === "Timeout" ||
+    /等待用户较多|过于频繁|限流|rate.?limit/i.test(msg + " " + rawCode)
+  ) {
+    return new LingxiError(`灵犀服务限流/繁忙：${msg}`, {
+      status: 429,
+      code: "lingxi_rate_limited",
+      retryAfter: 30,
+    })
+  }
+  if (/credit|智点|余额不足|quota|exhausted|insufficient/i.test(msg + " " + rawCode)) {
+    return new LingxiError(`灵犀智点额度不足：${msg}`, {
+      status: 429,
+      code: "lingxi_quota",
+      retryAfter: 300,
+    })
+  }
+  return new LingxiError(msg || fallbackMsg, {
+    status: fallbackStatus || 502,
+    code: rawCode || "lingxi_run_error",
+  })
+}
+
+function commonHeaders(cookies, url = LINGXI_ORIGIN, extra = {}) {
+  let sameOrigin = true
+  try {
+    sameOrigin = new URL(url).origin === LINGXI_ORIGIN
+  } catch {}
   return {
     Accept: "application/json, text/plain, */*",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     Origin: LINGXI_ORIGIN,
     Referer: `${LINGXI_ORIGIN}/`,
-    "User-Agent": resolveUserAgent(cookies),
+    ...browserFetchHeaders(cookies, { sameOrigin }),
     ...(cookies ? { Cookie: serializeCookies(cookies) } : {}),
     ...extra,
   }
@@ -224,6 +302,7 @@ async function requestJson(
 ) {
   const headers = commonHeaders(
     cookies,
+    url,
     body !== undefined ? { "Content-Type": "application/json" } : {},
   )
   const res = await fetchImpl(url, {
@@ -242,18 +321,8 @@ async function requestJson(
     data = text ? JSON.parse(text) : null
   } catch {}
 
-  if (isAuthErrorPayload(res.status, data)) {
-    throw new LingxiError("WPS 灵犀登录状态已失效，请重新登录。", {
-      status: 401,
-      code: "lingxi_auth_expired",
-      signIn: "expired",
-    })
-  }
-  if (!res.ok) {
-    throw new LingxiError(
-      data?.msg || data?.hint || data?.message || `HTTP ${res.status} from ${new URL(url).pathname}`,
-      { status: res.status, code: "lingxi_http_error" },
-    )
+  if (!res.ok || isAuthErrorPayload(res.status, data)) {
+    throw classifyLingxiError(data, res.status, `HTTP ${res.status} from ${new URL(url).pathname}`)
   }
   return data
 }
@@ -751,20 +820,7 @@ export async function askLingxiWs({
       if (ev === "error") {
         const errCode = String(d?.code ?? d?.result ?? "")
         if (errCode === "invalid_run_event") return
-        const msg = String(d?.message ?? d?.msg ?? d?.hint ?? (errCode || "灵犀执行出错"))
-        if (isAuthErrorPayload(0, d)) {
-          return finish(
-            reject,
-            new LingxiError(msg, { status: 401, code: "lingxi_auth_expired", signIn: "expired" }),
-          )
-        }
-        if (/credit|智点|余额不足|quota|exhausted|insufficient/i.test(msg + " " + errCode)) {
-          return finish(
-            reject,
-            new LingxiError(`灵犀智点额度不足：${msg}`, { status: 429, code: "lingxi_quota" }),
-          )
-        }
-        return finish(reject, new LingxiError(msg, { status: 502, code: errCode || "lingxi_run_error" }))
+        return finish(reject, classifyLingxiError(d, 502, "灵犀执行出错"))
       }
 
       if (ev === "run.end" || ev === "stream.end" || ev === "done" || ev === "force.stop") {
